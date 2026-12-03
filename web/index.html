@@ -305,12 +305,21 @@
   <div id="followup-modal" class="modal-overlay" hidden>
     <form id="followup-form" class="modal-card" autocomplete="off">
       <h2 class="modal-title">Follow up</h2>
-      <p class="modal-sub">Sends the approved follow-up template, the only message WhatsApp allows outside the 24-hour window. Their reply reopens it.</p>
+      <p class="modal-sub">Sends an approved follow-up template, the only message WhatsApp allows outside the 24-hour window. Their reply reopens it.</p>
+      <span class="field-label">Message</span>
+      <div id="followup-kinds" class="lang-chips" role="group" aria-label="Message">
+        <button type="button" class="filter-chip active" data-tpl="ops_support_followup" aria-pressed="true">General follow-up</button>
+        <button type="button" class="filter-chip" data-tpl="app_syncing_reminder" aria-pressed="false">Sync reminder</button>
+        <button type="button" class="filter-chip" data-tpl="steps_data_followup" aria-pressed="false">Steps data</button>
+        <button type="button" class="filter-chip" data-tpl="calories_data_followup" aria-pressed="false">Calories data</button>
+        <button type="button" class="filter-chip" data-tpl="exercise_data_followup" aria-pressed="false">Exercise data</button>
+        <button type="button" class="filter-chip" data-tpl="sleep_data_followup" aria-pressed="false">Sleep data</button>
+      </div>
       <label class="field">
         <span class="field-label">First name</span>
         <input id="followup-name" type="text" dir="auto" placeholder="Omar" required />
       </label>
-      <label class="field">
+      <label id="followup-program-field" class="field">
         <span class="field-label">Program / company</span>
         <input id="followup-program" type="text" placeholder="Oasis" required />
       </label>

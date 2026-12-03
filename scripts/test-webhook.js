@@ -1704,6 +1704,36 @@ function sign(body) {
     assert.strictEqual(row.media_meta.template.language, 'ar_EG');
   });
 
+  await test('send-template: each data follow-up sends with the first name only', async () => {
+    const names = ['app_syncing_reminder', 'steps_data_followup', 'calories_data_followup', 'exercise_data_followup', 'sleep_data_followup'];
+    for (const name of names) {
+      let sent = null;
+      wa.sendTemplate = async (to, t) => { sent = t; return { ok: true, waMessageId: `wamid.ONE.${name}` }; };
+      const r = await followup({ ...goodBody, template: name, params: ['Omar'] });
+      assert.strictEqual(r.status, 200, `${name}: ${r.text}`);
+      assert.strictEqual(sent.name, name);
+      assert.strictEqual(sent.language, 'ar');
+      assert.deepStrictEqual(sent.components[0].parameters.map((p) => p.text), ['Omar']);
+    }
+  });
+
+  await test('send-template: the general follow-up still sends name and program', async () => {
+    let sent = null;
+    wa.sendTemplate = async (to, t) => { sent = t; return { ok: true, waMessageId: 'wamid.TWO' }; };
+    const r = await followup({ ...goodBody, language: 'en' });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(sent.name, 'ops_support_followup');
+    assert.deepStrictEqual(sent.components[0].parameters.map((p) => p.text), ['Omar', 'Oasis']);
+  });
+
+  await test('send-template: another ops template is still refused → 400', async () => {
+    let calls = 0;
+    wa.sendTemplate = async () => { calls++; return { ok: true, waMessageId: 'wamid.NO' }; };
+    const r = await followup({ ...goodBody, template: 'ops_app_invite', params: ['Omar'] });
+    assert.strictEqual(r.status, 400);
+    assert.strictEqual(calls, 0);
+  });
+
   await test('send-template: replayed client_key dedupes without a second Graph call', async () => {
     let calls = 0;
     wa.sendTemplate = async () => { calls++; return { ok: true, waMessageId: 'wamid.FUP2' }; };
