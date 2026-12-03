@@ -1676,6 +1676,34 @@ function sign(body) {
     assert.strictEqual(conv.last_message_direction, 'out');
   });
 
+  await test('send-template: an ar_EG send stores ar_EG, and retry resends ar_EG', async () => {
+    wa.sendTemplate = async () => ({ ok: true, waMessageId: 'wamid.FUPEG', language: 'ar_EG' });
+    const r = await followup({ ...goodBody, client_key: 'inbox-key-ar-eg' });
+    assert.strictEqual(r.status, 200);
+    const row = rowsForKey('inbox-key-ar-eg')[0];
+    assert.strictEqual(row.media_meta.template.language, 'ar_EG');
+    row.status = 'failed';
+    let retried = null;
+    wa.sendTemplate = async (to, t) => { retried = t; return { ok: true, waMessageId: 'wamid.FUPEG2', language: t.language }; };
+    const rr = await authed('POST', `/api/retry/${row.id}`);
+    assert.strictEqual(rr.status, 200);
+    assert.strictEqual(retried.language, 'ar_EG');
+    assert.strictEqual(row.media_meta.template.language, 'ar_EG');
+  });
+
+  await test('retry: a row stored as ar that goes out as ar_EG is updated to ar_EG', async () => {
+    fdb._tables.messages.push({
+      id: 7120, wa_id: '201000000010', direction: 'out', type: 'text', body: '📋 x', status: 'failed',
+      media_meta: { template: { name: 'ops_support_followup', language: 'ar', components: [] } },
+    });
+    wa.sendTemplate = async () => ({ ok: true, waMessageId: 'wamid.RETRYEG', language: 'ar_EG' });
+    const rr = await authed('POST', '/api/retry/7120');
+    assert.strictEqual(rr.status, 200);
+    const row = fdb._tables.messages.find((m) => m.id === 7120);
+    assert.strictEqual(row.status, 'sent');
+    assert.strictEqual(row.media_meta.template.language, 'ar_EG');
+  });
+
   await test('send-template: replayed client_key dedupes without a second Graph call', async () => {
     let calls = 0;
     wa.sendTemplate = async () => { calls++; return { ok: true, waMessageId: 'wamid.FUP2' }; };
@@ -3055,6 +3083,82 @@ function sign(body) {
       templates.__setCacheForTesting(list);
       assert.strictEqual(templates.renderCached('ops_app_open', 'en', comps('Ali', 'Nawy')), 'Hi Ali, open the app for Nawy.');
       templates.__setCacheForTesting(null);
+    });
+
+    const langs = [
+      { name: 'ops_both', language: 'ar', status: 'APPROVED' },
+      { name: 'ops_both', language: 'ar_EG', status: 'APPROVED' },
+      { name: 'ops_eg', language: 'ar_EG', status: 'APPROVED' },
+      { name: 'ops_eg', language: 'en_US', status: 'APPROVED' },
+      { name: 'ops_two', language: 'en_GB', status: 'PENDING' },
+      { name: 'ops_two', language: 'en_US', status: 'APPROVED' },
+    ];
+    const resolve = templates.resolveTemplateLanguage;
+
+    await test('template language: an exact match wins over a regional one', async () => {
+      assert.strictEqual(resolve(langs, 'ops_both', 'ar'), 'ar');
+    });
+
+    await test('template language: ar falls back to ar_EG', async () => {
+      assert.strictEqual(resolve(langs, 'ops_eg', 'ar'), 'ar_EG');
+    });
+
+    await test('template language: an approved regional version is preferred', async () => {
+      assert.strictEqual(resolve(langs, 'ops_two', 'en'), 'en_US');
+    });
+
+    await test('template language: no match keeps the requested code', async () => {
+      assert.strictEqual(resolve(langs, 'ops_two', 'ar'), 'ar');
+      assert.strictEqual(resolve(langs, 'ops_missing', 'ar'), 'ar');
+    });
+
+    await test('template language: an empty or missing list keeps the requested code', async () => {
+      assert.strictEqual(resolve([], 'ops_eg', 'ar'), 'ar');
+      assert.strictEqual(resolve(null, 'ops_eg', 'en'), 'en');
+    });
+
+    await test('template language: en never picks ar_EG', async () => {
+      assert.strictEqual(resolve([{ name: 'ops_x', language: 'ar_EG', status: 'APPROVED' }], 'ops_x', 'en'), 'en');
+      assert.strictEqual(resolve(langs, 'ops_eg', 'en'), 'en_US');
+    });
+
+    await test('template language: the Graph call carries the regional code and the result reports it', async () => {
+      delete require.cache[require.resolve('../lib/whatsapp')];
+      const freshWa = require('../lib/whatsapp');
+      const realFetch = global.fetch;
+      const env = { t: process.env.WHATSAPP_TOKEN, p: process.env.PHONE_NUMBER_ID };
+      process.env.WHATSAPP_TOKEN = 'test-token';
+      process.env.PHONE_NUMBER_ID = '123';
+      const bodies = [];
+      global.fetch = async (url, init) => {
+        bodies.push(JSON.parse(init.body));
+        return { ok: true, json: async () => ({ messages: [{ id: 'wamid.G' }] }) };
+      };
+      templates.__setCacheForTesting(langs);
+      let eg, plain;
+      try {
+        eg = await freshWa.sendTemplate('201', { name: 'ops_eg', language: 'ar' });
+        templates.__setCacheForTesting(null);
+        plain = await freshWa.sendTemplate('201', { name: 'ops_eg', language: 'ar' });
+      } finally {
+        global.fetch = realFetch;
+        process.env.WHATSAPP_TOKEN = env.t || '';
+        process.env.PHONE_NUMBER_ID = env.p || '';
+        templates.__setCacheForTesting(null);
+        delete require.cache[require.resolve('../lib/whatsapp')];
+      }
+      assert.strictEqual(bodies[0].template.language.code, 'ar_EG');
+      assert.strictEqual(eg.language, 'ar_EG');
+      assert.strictEqual(bodies[1].template.language.code, 'ar');
+      assert.strictEqual(plain.language, 'ar');
+    });
+
+    await test('template language: the inbox renders an ar_EG send', async () => {
+      const list = [{ name: 'ops_eg', language: 'ar_EG', status: 'APPROVED', header: '', body: 'أهلاً {{1}}', footer: '', buttons: [] }];
+      for (const language of ['ar_EG', 'ar']) {
+        const m = { type: 'text', body: 'x', media_meta: { template: { name: 'ops_eg', language, components: comps('سارة') } } };
+        assert.strictEqual(WaTpl.render(WaTpl.sentTemplate(m), list).body, 'أهلاً سارة');
+      }
     });
   }
 
