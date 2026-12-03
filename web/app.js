@@ -80,6 +80,8 @@ const els = {
   followupForm: $('#followup-form'),
   followupName: $('#followup-name'),
   followupProgram: $('#followup-program'),
+  followupKinds: $('#followup-kinds'),
+  followupProgramField: $('#followup-program-field'),
   followupLangs: $('#followup-langs'),
   followupPreview: $('#followup-preview'),
   followupError: $('#followup-error'),
@@ -143,6 +145,7 @@ const state = {
   forward: null,          // { msgId, selected: Set(wa_id), search } while the picker is open
   replyTo: null,          // { waId, msg } the next send quotes, set by a bubble's Reply
   followupLang: 'ar',     // template language for the follow-up modal
+  followupTpl: 'ops_support_followup',
   threads: {},            // wa_id -> { byId: Map(id->msg), order: [ids], lastMsgId, loaded }
   drafts: {},             // wa_id -> unsent composer text (preserved across chat switches)
   sending: false,
@@ -3449,9 +3452,10 @@ els.forwardSubmit.addEventListener('click', async () => {
 });
 
 /* ----------------------- follow-up template ----------------------- */
-// The one template an agent can send (the server enforces the same list). Its
-// only job is to earn a reply, which reopens the 24-hour window. Bodies mirror
-// the copy Meta approved, so the preview is what the customer actually gets.
+// The templates an agent can send (the server enforces the same list). Their
+// only job is to earn a reply, which reopens the 24-hour window. The preview
+// shows the approved copy from /api/templates. This copy is only used for the
+// general follow-up when that list could not be loaded.
 const FOLLOWUP_TEMPLATE = 'ops_support_followup';
 const FOLLOWUP_BODY = {
   en: (name, program) =>
@@ -3475,9 +3479,24 @@ function openFollowupModal() {
   els.followupProgram.value = (conv && conv.member && conv.member.company) || loadProgram();
   els.followupError.hidden = true;
   state.followupLang = 'ar';
+  state.followupTpl = FOLLOWUP_TEMPLATE;
+  renderFollowupKind();
   renderFollowupLang();
   els.followupModal.hidden = false;
+  if (!state.templates.length) loadTemplates().then(renderFollowupPreview);
   setTimeout(() => (first ? els.followupProgram : els.followupName).focus(), 50);
+}
+function followupNeedsProgram() { return state.followupTpl === FOLLOWUP_TEMPLATE; }
+
+function renderFollowupKind() {
+  els.followupKinds.querySelectorAll('.filter-chip').forEach((chip) => {
+    const on = chip.dataset.tpl === state.followupTpl;
+    chip.classList.toggle('active', on);
+    chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  const needs = followupNeedsProgram();
+  els.followupProgramField.hidden = !needs;
+  els.followupProgram.required = needs;
 }
 function closeFollowupModal() { els.followupModal.hidden = true; }
 
@@ -3491,10 +3510,20 @@ function renderFollowupLang() {
 }
 
 function renderFollowupPreview() {
+  const lang = state.followupLang;
   const name = els.followupName.value.trim() || '…';
   const program = els.followupProgram.value.trim() || '…';
-  els.followupPreview.textContent = FOLLOWUP_BODY[state.followupLang](name, program);
-  els.followupPreview.dir = state.followupLang === 'ar' ? 'rtl' : 'ltr';
+  const params = followupNeedsProgram() ? [name, program] : [name];
+  const t = WaTpl.render({ name: state.followupTpl, language: lang, body: params, header: [] }, state.templates);
+  els.followupPreview.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  if (t && t.language.toLowerCase().split('_')[0] === lang) {
+    els.followupPreview.innerHTML = escapeHtml(t.body) + (t.footer ? `<span class="tpl-footer">${escapeHtml(t.footer)}</span>` : '');
+  } else if (followupNeedsProgram()) {
+    els.followupPreview.textContent = FOLLOWUP_BODY[lang](name, program);
+  } else {
+    els.followupPreview.textContent = 'Preview not available';
+    els.followupPreview.dir = 'ltr';
+  }
 }
 
 els.followupBtn.addEventListener('click', openFollowupModal);
@@ -3504,6 +3533,14 @@ els.followupModal.addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !els.followupModal.hidden) closeFollowupModal();
+});
+els.followupKinds.addEventListener('click', (e) => {
+  const chip = e.target.closest('.filter-chip');
+  if (!chip) return;
+  state.followupTpl = chip.dataset.tpl;
+  els.followupError.hidden = true;
+  renderFollowupKind();
+  renderFollowupPreview();
 });
 els.followupLangs.addEventListener('click', (e) => {
   const chip = e.target.closest('.filter-chip');
@@ -3519,8 +3556,9 @@ els.followupForm.addEventListener('submit', async (e) => {
   const waId = state.activeWaId;
   const name = els.followupName.value.trim();
   const program = els.followupProgram.value.trim();
-  if (!waId || !name || !program) {
-    els.followupError.textContent = 'Fill in the name and the program.';
+  const needsProgram = followupNeedsProgram();
+  if (!waId || !name || (needsProgram && !program)) {
+    els.followupError.textContent = needsProgram ? 'Fill in the name and the program.' : 'Fill in the name.';
     els.followupError.hidden = false;
     return;
   }
@@ -3532,7 +3570,7 @@ els.followupForm.addEventListener('submit', async (e) => {
     method: 'POST',
     headers: { 'x-idempotency-key': newSendKey() },
     body: JSON.stringify({
-      wa_id: waId, template: FOLLOWUP_TEMPLATE, language: state.followupLang, params: [name, program],
+      wa_id: waId, template: state.followupTpl, language: state.followupLang, params: needsProgram ? [name, program] : [name],
     }),
   });
   els.followupSubmit.disabled = false;
@@ -3544,7 +3582,7 @@ els.followupForm.addEventListener('submit', async (e) => {
     return;
   }
 
-  saveProgram(program);
+  if (needsProgram) saveProgram(program);
   closeFollowupModal();
   clearBanner();
   toast('Follow-up template sent.');
